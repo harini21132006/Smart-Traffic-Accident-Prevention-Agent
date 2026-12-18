@@ -1,0 +1,942 @@
+{
+  "name": "Smart Traffic Accident Prevention Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smart-traffic-accident-prevention",
+        "options": {}
+      },
+      "id": "155d01d5-d9dc-4889-9050-413f5d1dbedd",
+      "name": "Traffic Data Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        -400,
+        -112
+      ],
+      "webhookId": "94510bc1-d564-4a67-b89d-f86d58404488"
+    },
+    {
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "latitude",
+              "value": "13.0827"
+            },
+            {
+              "name": "longitude",
+              "value": "80.2707"
+            },
+            {
+              "name": "current",
+              "value": "precipitation,visibility,wind_speed_10m,weather_code"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "f917faa1-10dd-4bca-b8fe-a143f39bace7",
+      "name": "Fetch Road Conditions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -128,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Uses real payload from the webhook when provided, otherwise simulated data (fallback).\nconst timestamp = new Date().toISOString();\nconst w = $input.first().json || {};\nconst road = (w && w.current) ? w.current : null;\nconst roadCondition = !road ? 'unknown (weather API unavailable)'\n  : (road.precipitation > 2 || (road.visibility !== undefined && road.visibility < 1000)) ? 'poor: rain/low visibility'\n  : 'good';\n\nlet body = null;\ntry { body = $('Traffic Data Webhook').first().json.body; } catch (e) { body = null; }\n\nconst simulated = {\n  traffic: [\n    { location: 'Anna Salai & Mount Road Junction', vehicle_count: 420, avg_speed_kmph: 12, capacity: 500 },\n    { location: 'OMR Tidel Park Signal', vehicle_count: 260, avg_speed_kmph: 28, capacity: 500 },\n    { location: 'ECR Toll Plaza', vehicle_count: 90, avg_speed_kmph: 55, capacity: 400 },\n    { location: 'Guindy Flyover', vehicle_count: 380, avg_speed_kmph: 18, capacity: 450 }\n  ],\n  accident_reports: [\n    { report_id: 'ACC-001', description: 'Two-car collision, one lane blocked, minor injuries reported', location: 'Guindy Flyover', reported_at: timestamp },\n    { report_id: 'ACC-002', description: 'Truck overturned, road fully blocked, multiple people injured, fuel leaking', location: 'OMR Tidel Park Signal', reported_at: timestamp }\n  ],\n  emergency_requests: [\n    { request_id: 'EMG-101', vehicle_type: 'ambulance', origin: 'Guindy Flyover', destination: 'Apollo Hospital, Greams Road', patient_critical: true }\n  ]\n};\n\nconst hasLive = body && Array.isArray(body.traffic) && body.traffic.length > 0;\nconst src = hasLive ? body : simulated;\nreturn [{ json: {\n  timestamp,\n  data_source: hasLive ? 'webhook' : 'simulated',\n  road_condition: roadCondition,\n  weather: road,\n  traffic: src.traffic,\n  accident_reports: Array.isArray(src.accident_reports) ? src.accident_reports : [],\n  emergency_requests: Array.isArray(src.emergency_requests) ? src.emergency_requests : []\n} }];"
+      },
+      "id": "7b7d2757-d0d8-46b9-984b-9a33dd4a41fc",
+      "name": "Collect Traffic Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Road condition: {{ $json.road_condition }}\nTraffic data per location:\n{{ JSON.stringify($json.traffic) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the Traffic Analysis Agent. For each location compute density_ratio = vehicle_count / capacity and consider average speed and road condition. Classify congestion_level as exactly LOW, MEDIUM, HIGH or CRITICAL (CRITICAL = standstill / density >= 0.9 or speed < 10 km/h). Flag unusual_movement when speed is abnormally low for the density or vice versa. Set overall_congestion to the worst level. Return only the requested JSON."
+        }
+      },
+      "id": "c65f8529-0b05-4283-bb5d-0ad8546f9c4a",
+      "name": "Traffic Analysis Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        400,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "e0eef8b0-9a20-4f6b-aace-a0eb674c8b45",
+      "name": "Traffic Agent Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        464,
+        336
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "D0Zkvrwtyenxk6QY",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"overall_congestion\": \"HIGH\",\n  \"locations\": [{ \"location\": \"string\", \"density_ratio\": 0.5, \"congestion_level\": \"LOW\", \"unusual_movement\": false, \"reason\": \"string\" }]\n}"
+      },
+      "id": "2b151a84-1dcd-49bf-8dfa-e439bdf5ec00",
+      "name": "Traffic Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        592,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Road condition: {{ $('Collect Traffic Data').first().json.road_condition }}\n\nTraffic analysis:\n{{ JSON.stringify($('Traffic Analysis Agent').first().json.output) }}\n\nAccident / incident reports:\n{{ JSON.stringify($('Collect Traffic Data').first().json.accident_reports) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the Accident Prevention Agent. Identify accident-prone locations from congestion patterns, road conditions and incident reports, and classify risk_level (overall and per location) as exactly LOW, MEDIUM, HIGH or CRITICAL. CRITICAL = people injured/road blocked/hazard such as fuel leak. Provide short early_warnings and a recommended_action per location. Also list the processed accidents. Return only the requested JSON."
+        }
+      },
+      "id": "4e3f4ab6-edd6-414a-b24c-57c7e242dff4",
+      "name": "Accident Prevention Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        752,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "7154ef7d-8e0c-40af-bdf1-4f270d0cada2",
+      "name": "Accident Agent Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        816,
+        336
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "D0Zkvrwtyenxk6QY",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"risk_level\": \"CRITICAL\",\n  \"accident_prone_locations\": [{ \"location\": \"string\", \"risk_level\": \"HIGH\", \"reason\": \"string\", \"recommended_action\": \"string\" }],\n  \"early_warnings\": [\"string\"],\n  \"accidents\": [{ \"report_id\": \"string\", \"location\": \"string\", \"severity\": \"LOW\", \"summary\": \"string\" }]\n}"
+      },
+      "id": "44728044-3ff6-44aa-9324-d0386fcad4cf",
+      "name": "Accident Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        944,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decides which downstream agents run. Falls back to rule-based logic if an AI agent failed.\nconst order = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];\nconst worst = (arr) => arr.reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a), 'LOW');\nconst data = $('Collect Traffic Data').first().json;\nconst errors = [];\nlet fallback = false;\n\nlet traffic = null;\ntry { const j = $('Traffic Analysis Agent').first().json; if (j.output && j.output.locations) traffic = j.output; else errors.push('Traffic Analysis Agent: ' + (j.error || 'no output')); } catch (e) { errors.push('Traffic Analysis Agent: ' + e.message); }\nif (!traffic) {\n  fallback = true;\n  const locations = (data.traffic || []).map(t => {\n    const ratio = t.vehicle_count / t.capacity;\n    let level = 'LOW';\n    if (ratio >= 0.9 || t.avg_speed_kmph < 10) level = 'CRITICAL';\n    else if (ratio >= 0.75 || t.avg_speed_kmph < 20) level = 'HIGH';\n    else if (ratio >= 0.5 || t.avg_speed_kmph < 35) level = 'MEDIUM';\n    return { location: t.location, density_ratio: Number(ratio.toFixed(2)), congestion_level: level, unusual_movement: false, reason: 'Rule-based fallback (density/speed thresholds)' };\n  });\n  traffic = { overall_congestion: worst(locations.map(l => l.congestion_level)), locations };\n}\n\nlet accident = null;\ntry { const j = $('Accident Prevention Agent').first().json; if (j.output && j.output.risk_level) accident = j.output; else errors.push('Accident Prevention Agent: ' + (j.error || 'no output')); } catch (e) { errors.push('Accident Prevention Agent: ' + e.message); }\nif (!accident) {\n  fallback = true;\n  const text = (r) => String(r.description || '').toLowerCase();\n  const sev = (r) => /(injur|overturn|fuel|fire|fatal|blocked)/.test(text(r)) ? (/(multiple|fuel|fatal|fully blocked)/.test(text(r)) ? 'CRITICAL' : 'HIGH') : 'LOW';\n  const locs = (data.accident_reports || []).map(r => ({ location: r.location, risk_level: sev(r), reason: r.description, recommended_action: 'Dispatch responders and divert traffic' }));\n  accident = { risk_level: worst(locs.map(l => l.risk_level)), accident_prone_locations: locs, early_warnings: locs.filter(l => l.risk_level !== 'LOW').map(l => 'Risk at ' + l.location + ': ' + l.reason), accidents: [] };\n}\n\nconst flags = {\n  congestion_high: ['HIGH', 'CRITICAL'].includes(traffic.overall_congestion),\n  risk_critical: accident.risk_level === 'CRITICAL',\n  emergency_requested: (data.emergency_requests || []).length > 0\n};\nreturn [{ json: { data, traffic, accident, flags, fallback_used: fallback, errors } }];"
+      },
+      "id": "4267725c-b479-4820-9d29-3ae738af7f0d",
+      "name": "Evaluate Conditions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.flags.congestion_high }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4001059a-9ce1-4df1-b7bf-b6da5c167922",
+      "name": "Congestion High?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        928,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Traffic analysis:\n{{ JSON.stringify($('Evaluate Conditions').first().json.traffic) }}\n\nAccident risk analysis:\n{{ JSON.stringify($('Evaluate Conditions').first().json.accident) }}\n\nRoad condition: {{ $('Evaluate Conditions').first().json.data.road_condition }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the Route Optimization Agent. Using the congestion levels, accident-prone locations and road condition, suggest alternative routes that avoid HIGH/CRITICAL congestion and risky locations to reduce travel time. Use only the location names provided; do not invent map data. Return only the requested JSON."
+        }
+      },
+      "id": "a3e3eb1a-8e71-40fb-9f03-068f713bf3de",
+      "name": "Route Optimization Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1152,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "64b43ada-e5af-4810-9a14-a44c763714da",
+      "name": "Route Agent Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1168,
+        336
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "D0Zkvrwtyenxk6QY",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"route_suggestions\": [{ \"avoid_location\": \"string\", \"reason\": \"string\", \"alternative_route\": \"string\", \"estimated_delay_saved_minutes\": 5 }],\n  \"summary\": \"string\"\n}"
+      },
+      "id": "faec874c-5776-49f9-b327-a41d7fb05547",
+      "name": "Route Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1296,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Evaluate Conditions').first().json.flags.emergency_requested }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d65aebcd-0b5a-40ba-91bb-8714a32da1dc",
+      "name": "Emergency Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1504,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Emergency vehicle requests:\n{{ JSON.stringify($('Evaluate Conditions').first().json.data.emergency_requests) }}\n\nTraffic analysis:\n{{ JSON.stringify($('Evaluate Conditions').first().json.traffic) }}\n\nAccident risk analysis (avoid blocked locations):\n{{ JSON.stringify($('Evaluate Conditions').first().json.accident) }}\n\nRoute suggestions (if available):\n{{ $('Route Optimization Agent').isExecuted ? JSON.stringify($('Route Optimization Agent').first().json.output) : 'not generated (congestion not high)' }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are the Emergency Priority Agent. Identify ambulance, fire engine and police requests, assign priority_rank (1 = most urgent; critical patients first) with priority_level CRITICAL, HIGH or NORMAL, and recommend the fastest route avoiding CRITICAL congestion and accident locations, with an estimated_minutes figure and whether signal_priority (green corridor) is needed. Write a short authority_message for traffic police/hospital control. Use only the location names provided. Return only the requested JSON."
+        }
+      },
+      "id": "6b9176d0-e52a-41a3-b128-9599aacb195d",
+      "name": "Emergency Priority Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1504,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "ddb405e1-8323-4f84-81a8-4da0e2f8c2f4",
+      "name": "Emergency Agent Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        336
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "D0Zkvrwtyenxk6QY",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"prioritized_requests\": [{ \"request_id\": \"string\", \"vehicle_type\": \"ambulance\", \"priority_rank\": 1, \"priority_level\": \"CRITICAL\", \"recommended_route\": \"string\", \"estimated_minutes\": 8, \"signal_priority\": true }],\n  \"authority_message\": \"string\"\n}"
+      },
+      "id": "121162cf-046e-406a-a3bf-865865b44d7d",
+      "name": "Emergency Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1648,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge everything into one flat report row + alert decision. Any missing agent output degrades gracefully.\nconst ctx = $('Evaluate Conditions').first().json;\nconst errors = [...ctx.errors];\nconst get = (name) => {\n  try {\n    const j = $(name).first().json;\n    if (j.output) return j.output;\n    errors.push(name + ': ' + (j.error || 'no output'));\n  } catch (e) { /* branch not executed */ }\n  return null;\n};\nconst route = ctx.flags.congestion_high ? get('Route Optimization Agent') : null;\nconst emergency = ctx.flags.emergency_requested ? get('Emergency Priority Agent') : null;\n\nconst routes = route && route.route_suggestions ? route.route_suggestions.map(r => 'Avoid ' + r.avoid_location + ' -> ' + r.alternative_route + ' (saves ~' + r.estimated_delay_saved_minutes + ' min)').join('; ')\n  : (ctx.flags.congestion_high ? 'Route agent unavailable - avoid HIGH/CRITICAL zones: ' + ctx.traffic.locations.filter(l => ['HIGH','CRITICAL'].includes(l.congestion_level)).map(l => l.location).join(', ') : 'Not required');\nconst emRoutes = emergency && emergency.prioritized_requests ? emergency.prioritized_requests.map(e => '#' + e.priority_rank + ' ' + e.request_id + ' (' + e.vehicle_type + ', ' + e.priority_level + '): ' + e.recommended_route + (e.estimated_minutes ? ' ~' + e.estimated_minutes + ' min' : '')).join('; ')\n  : (ctx.flags.emergency_requested ? 'Emergency agent unavailable - give priority to: ' + ctx.data.emergency_requests.map(e => e.request_id + ' ' + e.vehicle_type + ' ' + e.origin + ' -> ' + e.destination).join('; ') : 'None');\n\nconst hotspots = ctx.accident.accident_prone_locations.map(l => l.location + ' [' + l.risk_level + ']').join('; ');\nconst worstLoc = (ctx.accident.accident_prone_locations.find(l => l.risk_level === 'CRITICAL') || ctx.accident.accident_prone_locations[0] || {}).location || 'N/A';\nconst critCongestion = ctx.traffic.overall_congestion === 'CRITICAL';\nconst alert_required = ctx.flags.risk_critical || critCongestion || ctx.flags.emergency_requested;\nconst severity = (ctx.flags.risk_critical || critCongestion) ? 'CRITICAL' : (ctx.flags.emergency_requested ? 'EMERGENCY' : 'INFO');\n\nconst alertText = [\n  severity + ' TRAFFIC ALERT',\n  'Time: ' + ctx.data.timestamp,\n  'Accident location: ' + worstLoc,\n  'Congestion level: ' + ctx.traffic.overall_congestion,\n  'Risk status: ' + ctx.accident.risk_level,\n  'Warnings: ' + (ctx.accident.early_warnings || []).join(' | '),\n  'Alternative routes: ' + routes,\n  'Emergency routes: ' + emRoutes + (emergency && emergency.authority_message ? ' | ' + emergency.authority_message : '')\n].join('\\n');\n\nreturn [{ json: {\n  timestamp: ctx.data.timestamp,\n  data_source: ctx.data.data_source,\n  road_condition: ctx.data.road_condition,\n  overall_congestion: ctx.traffic.overall_congestion,\n  congestion_detail: ctx.traffic.locations.map(l => l.location + ': ' + l.congestion_level).join('; '),\n  accident_risk_level: ctx.accident.risk_level,\n  accident_prone_locations: hotspots,\n  early_warnings: (ctx.accident.early_warnings || []).join(' | '),\n  route_recommendations: routes,\n  emergency_routes: emRoutes,\n  alert_required,\n  alert_severity: severity,\n  alert_location: worstLoc,\n  alert_message: alertText,\n  fallback_used: ctx.fallback_used,\n  agent_errors: errors.join(' | ')\n} }];"
+      },
+      "id": "4a1bb1f7-998f-4c85-a026-a3628ba49738",
+      "name": "Build Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1fcgbHp36ZgcC0GP2rt-Uy8QRyZmTFh-TQKnHmvtGd9I",
+          "mode": "list",
+          "cachedResultName": "smart traffic",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1fcgbHp36ZgcC0GP2rt-Uy8QRyZmTFh-TQKnHmvtGd9I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gid=0",
+          "cachedResultName": "Traffic_Report"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "a92127a3-58e8-400f-8681-8413a2c4fe3b",
+      "name": "Store Traffic Report",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1456,
+        304
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "abmCqNIJpNEvqi7r",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Build Report').first().json.alert_required }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d6470ec1-c955-4716-839f-bfcdbb226c8a",
+      "name": "Alert Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1680,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "timestamp",
+              "value": "={{ $('Build Report').first().json.timestamp }}",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "severity",
+              "value": "={{ $('Build Report').first().json.alert_severity }}",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "location",
+              "value": "={{ $('Build Report').first().json.alert_location }}",
+              "type": "string"
+            },
+            {
+              "id": "a4",
+              "name": "congestion_level",
+              "value": "={{ $('Build Report').first().json.overall_congestion }}",
+              "type": "string"
+            },
+            {
+              "id": "a5",
+              "name": "risk_status",
+              "value": "={{ $('Build Report').first().json.accident_risk_level }}",
+              "type": "string"
+            },
+            {
+              "id": "a6",
+              "name": "alternative_routes",
+              "value": "={{ $('Build Report').first().json.route_recommendations }}",
+              "type": "string"
+            },
+            {
+              "id": "a7",
+              "name": "emergency_routes",
+              "value": "={{ $('Build Report').first().json.emergency_routes }}",
+              "type": "string"
+            },
+            {
+              "id": "a8",
+              "name": "message",
+              "value": "={{ $('Build Report').first().json.alert_message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "77403553-7053-4f00-82ec-d65c5f8c6af1",
+      "name": "Build Alert",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1904,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "munthrajagen@gmail.com, harini21132006@gmail.com",
+        "subject": "={{ $json.severity }} traffic alert: {{ $json.location }} ({{ $json.congestion_level }} congestion)",
+        "emailType": "text",
+        "message": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "fe81284c-6605-422e-9464-7ef42605e0f3",
+      "name": "Send Email Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2128,
+        112
+      ],
+      "webhookId": "d279201a-3683-45a3-a0fb-5c8e259d45e3",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "k6qmz2rpJztAb9tT",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1fcgbHp36ZgcC0GP2rt-Uy8QRyZmTFh-TQKnHmvtGd9I",
+          "mode": "list",
+          "cachedResultName": "smart traffic",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1fcgbHp36ZgcC0GP2rt-Uy8QRyZmTFh-TQKnHmvtGd9I/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": 530528942,
+          "cachedResultName": "Accident Alert"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "60c4e394-6952-423f-b55a-2a99fe6e9965",
+      "name": "Store Alert",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2128,
+        496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "abmCqNIJpNEvqi7r",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "65d6850e-c871-4714-969c-ccd56af7374c",
+      "name": "Manual Trigger (simulated data)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -400,
+        80
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Traffic Data Webhook": {
+      "main": [
+        [
+          {
+            "node": "Fetch Road Conditions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Road Conditions": {
+      "main": [
+        [
+          {
+            "node": "Collect Traffic Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Traffic Data": {
+      "main": [
+        [
+          {
+            "node": "Traffic Analysis Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Traffic Analysis Agent": {
+      "main": [
+        [
+          {
+            "node": "Accident Prevention Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Traffic Agent Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Traffic Analysis Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Traffic Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Traffic Analysis Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accident Prevention Agent": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Conditions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accident Agent Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Accident Prevention Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accident Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Accident Prevention Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Conditions": {
+      "main": [
+        [
+          {
+            "node": "Congestion High?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Congestion High?": {
+      "main": [
+        [
+          {
+            "node": "Route Optimization Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Emergency Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Optimization Agent": {
+      "main": [
+        [
+          {
+            "node": "Emergency Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Agent Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Route Optimization Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Route Optimization Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency Request?": {
+      "main": [
+        [
+          {
+            "node": "Emergency Priority Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency Priority Agent": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency Agent Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Emergency Priority Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Emergency Priority Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Report": {
+      "main": [
+        [
+          {
+            "node": "Store Traffic Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Traffic Report": {
+      "main": [
+        [
+          {
+            "node": "Alert Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Needed?": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Email Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Store Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (simulated data)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Road Conditions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5d33fc63-413e-4dfc-a535-1eed60d9d3f0",
+  "meta": {
+    "instanceId": "109ad0662d1d90b78890efdfa4e2c1f4e7456f9169d0fab03839b95bddae793a"
+  },
+  "nodeGroups": [
+    {
+      "id": "67fd628b-9c79-4dc4-a776-0bc276d20be2",
+      "name": "Collect traffic data",
+      "nodeIds": [
+        "f917faa1-10dd-4bca-b8fe-a143f39bace7",
+        "7b7d2757-d0d8-46b9-984b-9a33dd4a41fc"
+      ],
+      "description": "Takes webhook or simulated readings plus live weather for road conditions, with retries and fallback data"
+    },
+    {
+      "id": "499d710f-fbc7-43e8-a859-b1c48f3143e1",
+      "name": "Analyze traffic risk",
+      "nodeIds": [
+        "c65f8529-0b05-4283-bb5d-0ad8546f9c4a",
+        "e0eef8b0-9a20-4f6b-aace-a0eb674c8b45",
+        "2b151a84-1dcd-49bf-8dfa-e439bdf5ec00",
+        "4e3f4ab6-edd6-414a-b24c-57c7e242dff4",
+        "7154ef7d-8e0c-40af-bdf1-4f270d0cada2",
+        "44728044-3ff6-44aa-9324-d0386fcad4cf",
+        "4267725c-b479-4820-9d29-3ae738af7f0d"
+      ],
+      "description": "Classifies congestion Low to Critical, finds accident-prone spots, and decides which agents to activate"
+    },
+    {
+      "id": "691ca3af-9888-4d87-844d-39b1e9004fc8",
+      "name": "Route and prioritize",
+      "nodeIds": [
+        "4001059a-9ce1-4df1-b7bf-b6da5c167922",
+        "a3e3eb1a-8e71-40fb-9f03-068f713bf3de",
+        "64b43ada-e5af-4810-9a14-a44c763714da",
+        "faec874c-5776-49f9-b327-a41d7fb05547",
+        "d65aebcd-0b5a-40ba-91bb-8714a32da1dc",
+        "6b9176d0-e52a-41a3-b128-9599aacb195d",
+        "ddb405e1-8323-4f84-81a8-4da0e2f8c2f4",
+        "121162cf-046e-406a-a3bf-865865b44d7d",
+        "4a1bb1f7-998f-4c85-a026-a3628ba49738"
+      ],
+      "description": "Suggests detours when congestion is high, ranks emergency vehicles, then compiles one report"
+    },
+    {
+      "id": "976aa397-4c76-44e4-9b7d-5f24f9e94516",
+      "name": "Store and alert",
+      "nodeIds": [
+        "a92127a3-58e8-400f-8681-8413a2c4fe3b",
+        "d6470ec1-c955-4716-839f-bfcdbb226c8a",
+        "77403553-7053-4f00-82ec-d65c5f8c6af1",
+        "fe81284c-6605-422e-9464-7ef42605e0f3",
+        "60c4e394-6952-423f-b55a-2a99fe6e9965"
+      ],
+      "description": "Saves the report to Google Sheets, and on critical risk or emergencies sends email alerts"
+    }
+  ],
+  "id": "w8qOoCJNAGNJqBzA",
+  "tags": []
+}
